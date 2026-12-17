@@ -462,7 +462,7 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
-        let text = "# personal settings\n[settings]\nanimate = false # retain this comment\n[virtual_workspaces]\nworkspace_names = [\"Main\", \"Code\"]\n[keys]\n";
+        let text = "# personal settings\n[settings]\nanimate = false # retain this comment\nanimation_allow_in_low_power_mode = false\nlayout_autosave_seconds = 10\nanimation_duration = 0.3\nanimation_fps = 100.0\nanimation_easing = \"ease_in_out\"\nworkspace_transition = \"none\"\nworkspace_transition_duration = 0.25\nworkspace_transition_axis = \"horizontal\"\n[virtual_workspaces]\nworkspace_names = [\"Main\", \"Code\"]\n[keys]\n";
         std::fs::write(&path, text).unwrap();
         let (reactor_tx, mut updates) = actor::channel();
         let mut actor = ConfigActor::load(
@@ -508,7 +508,7 @@ mod tests {
                 "# personal settings\n[settings]\nanimate = true # retain this comment"
             )
         );
-        assert!(!saved.contains("animation_duration"));
+        assert!(saved.contains("animation_duration = 0.3"));
         assert_eq!(source.virtual_workspaces.workspace_names[1], "Development");
         assert_eq!(
             source.virtual_workspaces.app_rules[0].app_id.as_deref(),
@@ -578,7 +578,7 @@ mod tests {
     fn stale_saves_never_overwrite_external_edits() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
-        std::fs::write(&path, "[settings]\nanimate = false\n[keys]\n").unwrap();
+        std::fs::write(&path, "[settings]\nanimate = false\nanimation_allow_in_low_power_mode = false\nlayout_autosave_seconds = 10\nanimation_duration = 0.3\nanimation_fps = 100.0\nanimation_easing = \"ease_in_out\"\nworkspace_transition = \"none\"\nworkspace_transition_duration = 0.25\nworkspace_transition_axis = \"horizontal\"\n[keys]\n").unwrap();
         let (reactor_tx, mut updates) = actor::channel();
         let mut actor = ConfigActor::load(
             Config::read(&path).unwrap(),
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(actor.source_revision, revision + 1, "only the CLI set published");
 
         // Once fixed, the next save adopts the file instead of reverting the repair.
-        std::fs::write(&path, "[settings]\nanimate = false\n[keys]\n").unwrap();
+        std::fs::write(&path, "[settings]\nanimate = false\nanimation_allow_in_low_power_mode = false\nlayout_autosave_seconds = 10\nanimation_duration = 0.3\nanimation_fps = 100.0\nanimation_easing = \"ease_in_out\"\nworkspace_transition = \"none\"\nworkspace_transition_duration = 0.25\nworkspace_transition_axis = \"horizontal\"\n[keys]\n").unwrap();
         assert!(toggle_animate(&mut actor).is_err());
         assert!(!actor.config.settings.animate);
         assert!(toggle_animate(&mut actor).unwrap());

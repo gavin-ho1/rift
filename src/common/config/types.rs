@@ -184,6 +184,10 @@ pub struct AppWorkspaceRule {
     /// reported by the AX APIs for a window (exact string match).
     #[setting(custom)]
     pub ax_subrole: Option<String>,
+    /// Match standalone native floating windows, including sticky document windows.
+    /// Menus, popovers, sheets, and modal dialogs are excluded.
+    #[setting(custom)]
+    pub native_floating: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
@@ -314,9 +318,10 @@ impl VirtualWorkspaceSettings {
                 && rule.title_substring.is_none()
                 && rule.ax_role.is_none()
                 && rule.ax_subrole.is_none()
+                && rule.native_floating.is_none()
             {
                 issues.push(format!(
-                    "App rule {} has no app_id, app_name, title_regex, or title_substring specified",
+                    "App rule {} has no window matcher specified",
                     index
                 ));
             }
@@ -510,7 +515,8 @@ pub struct Settings {
     #[setting(ignore)]
     pub animation_duration: f64,
     #[serde(default = "default_animation_fps")]
-    /// Maximum number of frames per second during a window animation.
+    /// Maximum number of frames per second during a window animation; 0 follows
+    /// the display refresh rate.
     // #[setting(
     //     label = "Frame rate",
     //     group = "general",
@@ -530,6 +536,32 @@ pub struct Settings {
     // )]
     #[setting(ignore)]
     pub animation_easing: AnimationEasing,
+    /// Honor explicit animation settings even when macOS Low Power Mode is on.
+    #[serde(default)]
+    #[setting(ignore)]
+    pub animation_allow_in_low_power_mode: bool,
+    /// Seconds between checks that save the master layout file when it changed; 0 disables.
+    /// Covers exits that skip Save and Exit, such as a crash or power loss.
+    #[serde(default)]
+    #[setting(ignore)]
+    pub layout_autosave_seconds: f64,
+    #[serde(default)]
+    /// Animation played when switching virtual workspaces.
+    #[setting(
+        label = "Workspace transition",
+        group = "general",
+        choices,
+        aliases = "workspace switch slide animation"
+    )]
+    pub workspace_transition: WorkspaceTransition,
+    #[serde(default = "default_workspace_transition_duration")]
+    /// Duration of a workspace transition, in seconds.
+    #[setting(ignore)]
+    pub workspace_transition_duration: f64,
+    #[serde(default)]
+    /// Axis along which workspaces slide.
+    #[setting(ignore)]
+    pub workspace_transition_axis: WorkspaceTransitionAxis,
     #[serde(default = "yes")]
     /// Start Rift with automatic tiling turned off.
     #[setting(
@@ -749,6 +781,32 @@ pub enum MouseAction {
     #[default]
     #[setting(label = "Move window")]
     Move,
+}
+
+/// Animation played when switching virtual workspaces.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy, Default, Eq, ConfigEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceTransition {
+    /// Switch instantly.
+    #[default]
+    #[setting(label = "None")]
+    None,
+    /// Slide the outgoing workspace out and the incoming one in.
+    #[setting(label = "Slide")]
+    Slide,
+}
+
+/// Axis along which workspaces slide during a transition.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy, Default, Eq, ConfigEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceTransitionAxis {
+    /// Next workspace enters from the right.
+    #[default]
+    #[setting(label = "Horizontal")]
+    Horizontal,
+    /// Next workspace enters from below.
+    #[setting(label = "Vertical")]
+    Vertical,
 }
 
 /// Action used when a tiled window is released in another tile's center zone.
@@ -1588,9 +1646,25 @@ impl Settings {
             ));
         }
 
-        if self.animation_fps <= 0.0 {
+        if !self.layout_autosave_seconds.is_finite()
+            || (self.layout_autosave_seconds != 0.0 && self.layout_autosave_seconds < 1.0)
+        {
             issues.push(format!(
-                "animation_fps must be positive, got {}",
+                "layout_autosave_seconds must be 0 (off) or at least 1, got {}",
+                self.layout_autosave_seconds
+            ));
+        }
+
+        if !self.workspace_transition_duration.is_finite() || self.workspace_transition_duration < 0.0 {
+            issues.push(format!(
+                "workspace_transition_duration must be non-negative, got {}",
+                self.workspace_transition_duration
+            ));
+        }
+
+        if !self.animation_fps.is_finite() || self.animation_fps < 0.0 {
+            issues.push(format!(
+                "animation_fps must be non-negative (0 = display refresh rate), got {}",
                 self.animation_fps
             ));
         }
@@ -1849,6 +1923,8 @@ fn default_master_stack_new_window_placement() -> MasterStackNewWindowPlacement 
 fn default_animation_duration() -> f64 { 0.3 }
 
 fn default_animation_fps() -> f64 { 100.0 }
+
+fn default_workspace_transition_duration() -> f64 { 0.25 }
 
 fn default_layout_folder() -> PathBuf { PathBuf::from("~/.config/rift/layouts") }
 

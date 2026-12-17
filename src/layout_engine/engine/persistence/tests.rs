@@ -576,6 +576,7 @@ fn persistence_preserves_layouts_through_every_lifecycle() {
             window_title: title.as_deref(),
             ax_role: None,
             ax_subrole: None,
+            native_floating: false,
         },
         false,
     );
@@ -1124,4 +1125,27 @@ fn global_single_display_restore_stays_in_the_windows_native_space() {
         );
         assert_eq!(store.workspace_for_window(window), Some(target));
     }
+}
+
+#[test]
+fn autosave_writes_only_changes_and_keeps_the_replaced_file() {
+    let a = SpaceId::new(1);
+    let (mut engine, mut store) = fresh(&VirtualWorkspaceSettings::default(), &[(a, "x")]);
+    let dir = std::env::temp_dir().join(format!("rift-autosave-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = dir.join("layout.ron");
+    let previous = dir.join("layout.ron.prev");
+
+    assert!(engine.autosave_layout(&path, &store, None).unwrap(), "no file yet");
+    assert!(!previous.exists(), "nothing was replaced");
+    let first = fs::read_to_string(&path).unwrap();
+    assert!(!engine.autosave_layout(&path, &store, None).unwrap(), "unchanged layout is not rewritten");
+
+    let first_workspace = ws(&engine, a, 0);
+    open(&mut engine, &mut store, first_workspace, WindowId::new(7, 1));
+    assert!(engine.autosave_layout(&path, &store, None).unwrap());
+    assert_eq!(fs::read_to_string(&previous).unwrap(), first);
+    assert_ne!(fs::read_to_string(&path).unwrap(), first);
+    LayoutEngine::validate_file(path.clone()).unwrap();
+    let _ = fs::remove_dir_all(dir);
 }

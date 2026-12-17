@@ -613,6 +613,34 @@ pub(crate) fn is_ax_transient(info: &WindowInfo) -> bool {
         ) && !is_ibkr_desktop_dialog(info))
 }
 
+pub(crate) fn native_floating_characteristics(info: &WindowInfo, level: Option<i32>, sticky: bool) -> bool {
+    if info.is_minimized || !info.is_root || is_ax_transient(info)
+        || info.ax_role.as_deref() != Some("AXWindow")
+        || !matches!(info.ax_subrole.as_deref(), Some("AXStandardWindow" | "AXFloatingWindow"))
+    {
+        return false;
+    }
+    let normal = objc2_app_kit::NSNormalWindowLevel as i32;
+    let floating = objc2_app_kit::NSFloatingWindowLevel as i32;
+    let elevated = level.is_some_and(|value| value > normal && value <= floating);
+    elevated || (level == Some(normal)
+        && (sticky || info.ax_subrole.as_deref() == Some("AXFloatingWindow")))
+}
+
+pub(crate) fn is_native_floating_window(info: &WindowInfo) -> bool {
+    #[cfg(not(test))]
+    {
+        let Some(id) = info.sys_id else { return false };
+        native_floating_characteristics(info,
+            crate::sys::window_server::window_level(id.as_u32()).map(|level| level as i32),
+            crate::sys::window_server::window_is_sticky(id))
+    }
+    #[cfg(test)]
+    {
+        native_floating_characteristics(info, Some(objc2_app_kit::NSNormalWindowLevel as i32), false)
+    }
+}
+
 pub(crate) fn is_ibkr_desktop_dialog(info: &WindowInfo) -> bool {
     let max = info.max_size.unwrap_or(info.frame.size);
     let min = info.min_size.unwrap_or(info.frame.size);

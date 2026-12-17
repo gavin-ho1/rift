@@ -15,6 +15,7 @@ pub struct WindowRuleContext<'a> {
     pub window_title: Option<&'a str>,
     pub ax_role: Option<&'a str>,
     pub ax_subrole: Option<&'a str>,
+    pub native_floating: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -189,6 +190,7 @@ struct CompiledRule {
     title_substring: Option<String>,
     ax_role: Option<String>,
     ax_subrole: Option<String>,
+    native_floating: Option<bool>,
     specificity: usize,
     index: usize,
 }
@@ -275,6 +277,7 @@ impl CompiledRule {
             title_substring,
             ax_role,
             ax_subrole,
+            native_floating,
         } = rule;
         let app_id = nonempty(app_id).map(|value| value.to_ascii_lowercase());
         let app_name = nonempty(app_name).map(|value| value.to_lowercase());
@@ -298,6 +301,7 @@ impl CompiledRule {
             title_substring.is_some(),
             ax_role.is_some(),
             ax_subrole.is_some(),
+            native_floating.is_some(),
         ]
         .into_iter()
         .filter(|present| *present)
@@ -321,6 +325,7 @@ impl CompiledRule {
             title_substring,
             ax_role,
             ax_subrole,
+            native_floating,
             specificity,
             index,
         })
@@ -346,6 +351,7 @@ impl CompiledRule {
                 .is_none_or(|rule| title.is_some_and(|actual| actual.contains(rule)))
             && self.ax_role.as_deref().is_none_or(|rule| context.ax_role == Some(rule))
             && self.ax_subrole.as_deref().is_none_or(|rule| context.ax_subrole == Some(rule))
+            && self.native_floating.is_none_or(|rule| context.native_floating == rule)
     }
 }
 
@@ -392,6 +398,30 @@ mod tests {
                 focus: true,
             })
         );
+    }
+
+    #[test]
+    fn native_floating_rule_matches_across_apps_and_respects_specific_overrides() {
+        let engine = AppRuleEngine::new(&[
+            AppWorkspaceRule {
+                native_floating: Some(true), ax_role: Some("AXWindow".into()),
+                manage: Some(true), floating: true, ..Default::default()
+            },
+            AppWorkspaceRule {
+                app_id: Some("com.example.Ignore".into()), native_floating: Some(true),
+                ax_role: Some("AXWindow".into()), manage: Some(false), ..Default::default()
+            },
+        ]);
+        for app in ["com.example.Calls", "com.example.Video", "com.example.Tool"] {
+            let context = WindowRuleContext { app_bundle_id: Some(app),
+                ax_role: Some("AXWindow"), native_floating: true, ..Default::default() };
+            let decision = engine.evaluate(context).unwrap();
+            assert_eq!(decision.manage, Some(true));
+            assert!(decision.floating);
+            assert!(engine.evaluate(WindowRuleContext { native_floating: false, ..context }).is_none());
+        }
+        assert_eq!(engine.evaluate(WindowRuleContext { app_bundle_id: Some("com.example.Ignore"),
+            ax_role: Some("AXWindow"), native_floating: true, ..Default::default() }).unwrap().manage, Some(false));
     }
 
     #[test]

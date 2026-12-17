@@ -635,11 +635,7 @@ fn native_window_is_transient(tags: SLSWindowTags, parent: u32) -> bool {
     !tags.contains(SLSWindowTags::IGNORE_FOR_EVENTS)
         && (tags.contains(SLSWindowTags::MODAL)
             || (parent != 0 && tags.contains(SLSWindowTags::ATTACHED))
-            || tags.contains(
-                SLSWindowTags::FLOATING
-                    | SLSWindowTags::HIDE_ON_DEACTIVATE
-                    | SLSWindowTags::IGNORES_CYCLE,
-            ))
+        )
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -1066,7 +1062,7 @@ mod tests {
         // iterator masks, not fixtures produced by the classifier.
         for (bits, parent, expected) in [
             (0x0000200100482001, 0, false),  // regular and fixed-size NSWindow
-            (0x00002001004c6002, 0, true),   // hides-on-deactivate floating NSPanel
+            (0x00002001004c6002, 0, false),  // standalone non-modal floating NSPanel
             (0x00002001400c2481, 42, true),  // transient NSPopover (also DOCUMENT)
             (0x00002001000ca082, 42, true),  // NSAlert sheet, without MODAL
             (0x0000200100482003, 0, false),  // ordinary floating document

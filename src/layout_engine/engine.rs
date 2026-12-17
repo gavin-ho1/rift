@@ -2022,6 +2022,7 @@ impl LayoutEngine {
                             window_title: info.title.as_deref(),
                             ax_role: info.ax_role.as_deref(),
                             ax_subrole: info.ax_subrole.as_deref(),
+                            native_floating: false,
                         },
                         false,
                     ) else {
@@ -2248,6 +2249,15 @@ impl LayoutEngine {
                 if self.floating.is_floating(wid) {
                     self.focused_window = Some(wid);
                     self.floating.set_last_focus(Some(wid));
+                    let changed = self.workspaces.active_layout_for_space(space)
+                        .is_some_and(|(ws_id, layout)| {
+                            match &mut self.workspaces[ws_id].layout_system {
+                                LayoutSystemKind::Traditional(system) =>
+                                    system.exit_fullscreen_outside_focus(layout, None),
+                                _ => false,
+                            }
+                        });
+                    return EventResponse { changed, ..EventResponse::default() };
                 } else if let Some((ws_id, layout)) = self.workspaces.active_layout_for_space(space)
                 {
                     if !self.workspaces[ws_id].layout_system.contains_window(layout, wid) {
@@ -2260,14 +2270,16 @@ impl LayoutEngine {
                     self.focused_window = Some(wid);
                     let selection_changed =
                         self.workspaces[ws_id].layout_system.selected_window(layout) != Some(wid);
+                    let was_fullscreen = self.workspaces[ws_id].layout_system
+                        .has_any_fullscreen_node(layout);
                     let _ = self.workspaces[ws_id].layout_system.select_window(layout, wid);
                     self.workspaces.set_last_focused_window(space, ws_id, Some(wid));
                     return EventResponse {
                         changed: selection_changed
-                            && matches!(
+                            && (was_fullscreen || matches!(
                                 self.active_layout_mode_at(space),
                                 LayoutMode::Scrolling | LayoutMode::Floating
-                            ),
+                            )),
                         ..EventResponse::default()
                     };
                 } else {
@@ -3459,6 +3471,9 @@ impl LayoutEngine {
         context: WindowRuleContext<'_>,
         reapply_workspace_rule: bool,
     ) -> Result<AppRuleResult, crate::model::virtual_workspace::WorkspaceError> {
+        let mut context = context;
+        context.native_floating = window_store.window(window_id)
+            .is_some_and(|window| crate::sys::app::is_native_floating_window(&window.info));
         let workspace_context = workspace_context.into();
         let space = workspace_context.space;
         let observation =
@@ -4782,6 +4797,7 @@ mod tests {
             title_substring: None,
             ax_role: None,
             ax_subrole: None,
+            native_floating: None,
         }];
         let mut engine = LayoutEngine::new(&settings, &LayoutSettings::default(), None);
         let mut window_store = WindowStore::default();
@@ -4942,6 +4958,7 @@ mod tests {
             title_substring: None,
             ax_role: None,
             ax_subrole: None,
+            native_floating: None,
         }];
         let mut layout_settings = LayoutSettings::default();
         layout_settings.scrolling.min_column_width_ratio = 0.1;
@@ -5712,6 +5729,37 @@ mod tests {
             external_layout,
             "returning to a display must retain edits made at the other viewport"
         );
+    }
+
+    #[test]
+    fn fullscreen_exits_on_focus_change_and_requests_relayout() {
+        for within_gaps in [false, true] {
+            let mut engine = test_engine();
+            let mut store = WindowStore::default();
+            let space = SpaceId::new(91);
+            let size = CGSize::new(1000.0, 1000.0);
+            let first = WindowId::new(5150, 1);
+            let second = WindowId::new(5150, 2);
+            let _ = engine.handle_event(&mut store, LayoutEvent::SpaceExposed(space, size));
+            let _ = engine.handle_event(&mut store, LayoutEvent::windows_observed(
+                space, 5150,
+                vec![window_layout_info(first, size), window_layout_info(second, size)], None,
+            ));
+            let _ = engine.handle_event(&mut store, LayoutEvent::WindowFocused(space, first));
+            let (ws, layout) = engine.workspaces.active_layout_for_space(space).unwrap();
+            if within_gaps {
+                engine.workspaces[ws].layout_system.toggle_fullscreen_within_gaps_of_selection(layout);
+            } else {
+                engine.workspaces[ws].layout_system.toggle_fullscreen_of_selection(layout);
+            }
+            let same = engine.handle_event(&mut store, LayoutEvent::WindowFocused(space, first));
+            assert!(!same.changed);
+            assert!(engine.workspaces[ws].layout_system.has_any_fullscreen_node(layout));
+            let changed = engine.handle_event(&mut store, LayoutEvent::WindowFocused(space, second));
+            assert!(changed.changed, "focus must arrange the restored tiled frame");
+            assert!(!engine.workspaces[ws].layout_system.has_any_fullscreen_node(layout));
+            assert_eq!(engine.workspaces[ws].layout_system.selected_window(layout), Some(second));
+        }
     }
 
     #[test]

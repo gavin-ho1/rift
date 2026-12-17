@@ -1,8 +1,10 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::process;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use nix::sys::signal::{SigSet, Signal};
 use objc2::MainThreadMarker;
 use objc2_application_services::AXUIElement;
 use rift_wm::actor::config::ConfigActor;
@@ -53,6 +55,10 @@ struct Cli {
     /// Disable animations.
     #[arg(long)]
     no_animate: bool,
+
+    /// Validate configuration and print all resolved values without starting the window manager.
+    #[arg(long)]
+    check_config: bool,
 
     /// Check whether the saved layout snapshot can be loaded.
     #[arg(long)]
@@ -108,6 +114,56 @@ fn spawn_supervised<F: Future<Output = ()> + 'static>(
         .unwrap_or_else(|error| panic!("failed to spawn {name} thread: {error}"));
 }
 
+/// How long a stop signal waits for Save and Exit before exiting without it.
+const STOP_SAVE_GRACE: Duration = Duration::from_secs(3);
+
+fn stop_signals() -> SigSet {
+    let mut signals = SigSet::empty();
+    for signal in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP] {
+        signals.add(signal);
+    }
+    signals
+}
+
+/// Logout, restart, shutdown and `rift service stop` end the daemon with a signal, which used to
+/// skip saving the master file. Treat it as Save and Exit, which exits once the save is durable.
+/// If that cannot happen (save refused, reactor stuck), still exit as the signal asked: after
+/// `STOP_SAVE_GRACE`, or at once on a second signal.
+fn save_layout_on_stop_signal(signals: SigSet, events_tx: reactor::Sender) {
+    std::thread::Builder::new()
+        .name("stop-signals".into())
+        .spawn(move || {
+            let Ok(signal) = signals.wait() else { return };
+            let code = 128 + signal as i32;
+            eprintln!("Received {signal:?}; saving layout before exit");
+            events_tx.send(reactor::Event::Command(reactor::Command::Reactor(
+                reactor::ReactorCommand::SaveAndExit,
+            )));
+            std::thread::spawn(move || {
+                std::thread::sleep(STOP_SAVE_GRACE);
+                eprintln!("Layout was not saved within {STOP_SAVE_GRACE:?}; exiting without saving");
+                process::exit(code);
+            });
+            let _ = signals.wait();
+            eprintln!("Received a second stop signal; exiting without saving");
+            process::exit(code);
+        })
+        .expect("could not start stop-signal thread");
+}
+
+/// Drives `layout_autosave_seconds`; the reactor decides whether a save is due.
+fn spawn_autosave_tick(events_tx: reactor::Sender) {
+    std::thread::Builder::new()
+        .name("layout-autosave".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                events_tx.send(reactor::Event::AutosaveTick);
+            }
+        })
+        .expect("could not start layout autosave thread");
+}
+
 fn main() {
     let entry = rift_wm::ui::settings::timing::start();
     let opt = Cli::parse();
@@ -117,6 +173,20 @@ fn main() {
         return;
     }
     sigpipe::reset();
+
+    if opt.check_config {
+        let path = match &opt.config { Some(path) => path.clone(), None => config_file() };
+        match Config::read(&path).and_then(|config| {
+            let issues = config.validate();
+            if !issues.is_empty() { anyhow::bail!("{}", issues.join("\n")); }
+            println!("Configuration source: {}", path.display());
+            println!("{}", serde_json::to_string_pretty(&config)?);
+            Ok(())
+        }) {
+            Ok(()) => process::exit(0),
+            Err(error) => { eprintln!("Configuration error: {error}"); process::exit(1); }
+        }
+    }
 
     if opt.settings {
         rift_wm::ui::settings::timing::finish(entry, "entry/argument parsing");
@@ -141,6 +211,10 @@ fn main() {
         // SAFETY: We are single threaded at this point.
         unsafe { std::env::set_var("RUST_BACKTRACE", "1") };
     }
+    // Still single threaded: every thread started from here on inherits the blocked mask, so the
+    // stop signals reach only the thread that waits for them (`save_layout_on_stop_signal`).
+    let stop_signals = stop_signals();
+    stop_signals.thread_block().expect("could not block stop signals");
     log::init_logging();
     install_panic_hook();
 
@@ -170,13 +244,19 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
     rift_wm::sys::hotkey::refresh_virtual_keymap(mtm);
 
     let config_path = opt.config.clone().unwrap_or_else(|| config_file());
-    let mut config = if config_path.exists() {
-        Config::read(&config_path).unwrap()
-    } else {
-        Config::default()
-    };
+    let mut config = Config::read(&config_path).unwrap_or_else(|error| {
+        eprintln!("Configuration error: {error}");
+        process::exit(1);
+    });
     config.settings.animate &= !opt.no_animate;
     config.settings.default_disable |= opt.default_disable;
+    let issues = config.validate();
+    if !issues.is_empty() {
+        eprintln!("Configuration error: {}", issues.join("\n"));
+        process::exit(1);
+    }
+    println!("Configuration source: {}", config_path.display());
+    println!("{}", serde_json::to_string_pretty(&config).unwrap());
 
     if opt.validate {
         let path = restore_file();
@@ -244,6 +324,8 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
         native_motion_active.clone(),
     );
     let events_tx = reactor.sender();
+    save_layout_on_stop_signal(stop_signals, events_tx.clone());
+    spawn_autosave_tick(events_tx.clone());
 
     let config_tx = ConfigActor::spawn_with_path(
         config.clone(),

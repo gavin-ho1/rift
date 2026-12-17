@@ -6,10 +6,34 @@
 # - animate: master switch for all window animations
 # - animation_duration: seconds per animation (>= 0.0, typical 0.15–0.35)
 # - animation_fps: frames per second (0.0 = display refresh rate). 60–120 recommended.
+# - animation_easing: easing curve (default ease_in_out). One of:
+#   linear,
+#   ease_in_out,
+#   ease_in_sine, ease_out_sine, ease_in_out_sine,
+#   ease_in_quad, ease_out_quad, ease_in_out_quad,
+#   ease_in_cubic, ease_out_cubic, ease_in_out_cubic,
+#   ease_in_quart, ease_out_quart, ease_in_out_quart,
+#   ease_in_quint, ease_out_quint, ease_in_out_quint,
+#   ease_in_expo, ease_out_expo, ease_in_out_expo,
 #   ease_in_circ, ease_out_circ, ease_in_out_circ
 animate = false
 animation_duration = 0.3
 animation_fps = 100.0
+animation_easing = "ease_in_out"
+animation_allow_in_low_power_mode = false
+
+# Save the master layout file (~/.rift/layout.ron) this many seconds after it changes, so a crash or
+# power loss restores a recent layout. The replaced file is kept as layout.ron.prev. 0 = off; else >= 1.
+layout_autosave_seconds = 10
+
+# Workspace transitions (independent of `animate`)
+# - workspace_transition: "none" or "slide"
+# - workspace_transition_duration: seconds per transition (>= 0.0)
+# - workspace_transition_axis: "horizontal" (next enters from the right)
+#   or "vertical" (next enters from below)
+workspace_transition = "none"
+workspace_transition_duration = 0.25
+workspace_transition_axis = "horizontal"
 
 # Space activation behavior
 # - If true, spaces start inactive (rift does not manage windows there)
@@ -348,6 +372,9 @@ workspace_names = [
 # Define rules that match new windows and set properties (workspace, floating, etc).
 #
 # Matchable fields:
+#   - native_floating: match standalone native floating/utility or sticky document windows.
+#     Example: { native_floating = true, manage = true, floating = true }
+#     Menus, popovers, sheets, and modal dialogs remain excluded.
 #   - app_id         : application bundle identifier (exact)
 #   - app_name       : substring match against application name
 #   - title_regex    : regular expression matched against the window title

@@ -12,6 +12,14 @@ use crate::sys::hotkey::Hotkey;
 impl Config {
     pub fn read(path: &Path) -> anyhow::Result<Config> {
         let buf = std::fs::read_to_string(path)?;
+        let source: toml::Value = toml::from_str(&buf)?;
+        for key in ["animate", "animation_duration", "animation_fps", "animation_easing",
+                    "workspace_transition", "workspace_transition_duration", "workspace_transition_axis", "animation_allow_in_low_power_mode",
+                    "layout_autosave_seconds"] {
+            if source.get("settings").and_then(|settings| settings.get(key)).is_none() {
+                bail!("Missing required config key settings.{key} in {}", path.display());
+            }
+        }
         Self::parse(&buf)
     }
 

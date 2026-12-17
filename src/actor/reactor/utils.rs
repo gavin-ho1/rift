@@ -115,6 +115,36 @@ mod tests {
     }
 
     #[test]
+    fn native_floating_classification_excludes_documents_and_transients() {
+        use crate::sys::app::native_floating_characteristics as classify;
+        let mut info = ax_window("AXStandardWindow", true);
+        assert!(!classify(&info, Some(0), false));
+        assert!(classify(&info, Some(0), true));
+        assert!(classify(&info, Some(3), false));
+        assert!(!classify(&info, Some(-1), true));
+        assert!(!classify(&info, Some(101), false));
+        assert!(!classify(&info, None, true));
+        info.ax_subrole = Some("AXFloatingWindow".into());
+        assert!(classify(&info, Some(0), false));
+        assert!(classify(&info, Some(3), false));
+        info.is_root = false;
+        assert!(!classify(&info, Some(3), true));
+        info.is_root = true;
+        info.is_minimized = true;
+        assert!(!classify(&info, Some(3), true));
+        info.is_minimized = false;
+        for subrole in ["AXDialog", "AXSystemDialog", "AXSheet", "AXUnknown"] {
+            info.ax_subrole = Some(subrole.into());
+            assert!(!classify(&info, Some(3), true));
+        }
+        info.ax_subrole = Some("AXFloatingWindow".into());
+        for role in ["AXMenu", "AXPopover", "AXSheet"] {
+            info.ax_role = Some(role.into());
+            assert!(!classify(&info, Some(3), true));
+        }
+    }
+
+    #[test]
     fn standard_dialogs_and_sheets_are_not_documents() {
         for subrole in ["AXDialog", "AXSystemDialog", "AXSheet"] {
             assert!(!compute_window_info_manageability(

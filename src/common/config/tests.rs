@@ -4,6 +4,17 @@ use serde::Deserialize;
 
 use super::parse::migrate_legacy_resize_bindings;
 use super::*;
+
+#[test]
+fn native_floating_matcher_is_explicit_typed_and_rejects_unknown_keys() {
+    let rule: AppWorkspaceRule = toml::from_str("native_floating = true\nmanage = true\nfloating = true").unwrap();
+    assert_eq!(rule.native_floating, Some(true));
+    let mut settings = VirtualWorkspaceSettings::default();
+    settings.app_rules.push(rule);
+    assert!(settings.validate().is_empty());
+    assert!(toml::from_str::<AppWorkspaceRule>("native_floating = 'yes'").is_err());
+    assert!(toml::from_str::<AppWorkspaceRule>("native_floatng = true").is_err());
+}
 use crate::actor::reactor;
 use crate::actor::wm_controller::WmCommand;
 use crate::common::collections::HashMap;
@@ -133,6 +144,7 @@ fn app_rule_geometry_validation_rejects_invalid_values() {
         title_substring: None,
         ax_role: None,
         ax_subrole: None,
+        native_floating: None,
     });
 
     let issues = settings.validate();
@@ -157,6 +169,20 @@ fn app_rule_validation_reports_invalid_regex_and_ignored_effects() {
     let issues = settings.validate();
     assert!(issues.iter().any(|issue| issue.contains("invalid title_regex")));
     assert!(issues.iter().any(|issue| issue.contains("effects are ignored")));
+}
+
+#[test]
+fn animation_fps_accepts_zero_as_the_display_refresh_rate() {
+    let mut settings = Config::default().settings;
+    settings.animation_fps = 0.0;
+    assert!(settings.validate().is_empty());
+    for fps in [-1.0, f64::NAN, f64::INFINITY] {
+        settings.animation_fps = fps;
+        assert!(
+            settings.validate().iter().any(|issue| issue.contains("animation_fps")),
+            "{fps}"
+        );
+    }
 }
 
 #[test]
@@ -1113,4 +1139,75 @@ fn replacing_shortcuts_is_atomic_and_scoped_to_the_reviewed_mode() {
     let reopened = ConfigDocument::parse(&edited.document.to_string()).unwrap().source().unwrap();
     assert_eq!(reopened.keys, source.keys);
     assert_eq!(reopened.binding_modes, source.binding_modes);
+}
+
+
+#[test]
+fn workspace_transition_settings_parse_and_default_off() {
+    let defaults = Config::default().settings;
+    assert_eq!(defaults.workspace_transition, WorkspaceTransition::None);
+    assert_eq!(
+        defaults.workspace_transition_axis,
+        WorkspaceTransitionAxis::Horizontal
+    );
+    assert_eq!(defaults.workspace_transition_duration, 0.25);
+
+    let cfg = Config::parse(
+        r#"
+                [settings]
+                workspace_transition = "slide"
+                workspace_transition_duration = 0.4
+                workspace_transition_axis = "vertical"
+                [keys]
+            "#,
+    )
+    .unwrap();
+    assert_eq!(cfg.settings.workspace_transition, WorkspaceTransition::Slide);
+    assert_eq!(
+        cfg.settings.workspace_transition_axis,
+        WorkspaceTransitionAxis::Vertical
+    );
+    assert_eq!(cfg.settings.workspace_transition_duration, 0.4);
+}
+
+#[test]
+fn invalid_workspace_transition_settings_are_rejected() {
+    let mut cfg = Config::default();
+    cfg.settings.workspace_transition_duration = -0.1;
+    assert!(
+        cfg.validate()
+            .iter()
+            .any(|issue| issue.contains("workspace_transition_duration"))
+    );
+    assert!(
+        Config::parse(
+            r#"
+                [settings]
+                workspace_transition = "fade"
+                [keys]
+            "#,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn layout_autosave_seconds_is_required_and_validated() {
+    let dir = std::env::temp_dir().join(format!("rift-autosave-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let full = include_str!("../../../rift.default.toml");
+    std::fs::write(&path, full.replace("layout_autosave_seconds = 10\n", "")).unwrap();
+    let error = Config::read(&path).unwrap_err().to_string();
+    assert!(error.contains("settings.layout_autosave_seconds"), "{error}");
+    std::fs::write(&path, full).unwrap();
+    assert_eq!(Config::read(&path).unwrap().settings.layout_autosave_seconds, 10.0);
+    let _ = std::fs::remove_dir_all(dir);
+
+    let mut settings = Config::default().settings;
+    for (value, valid) in [(0.0, true), (1.0, true), (30.0, true), (0.5, false), (-1.0, false), (f64::NAN, false)] {
+        settings.layout_autosave_seconds = value;
+        let issues = settings.validate();
+        assert_eq!(issues.is_empty(), valid, "{value}: {issues:?}");
+    }
 }

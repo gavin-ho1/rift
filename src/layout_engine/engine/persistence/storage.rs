@@ -90,6 +90,38 @@ impl LayoutEngine {
         window_store: &WindowStore,
         active_space: Option<SpaceId>,
     ) -> std::io::Result<()> {
+        let serialized = self.coherent_snapshot(window_store, active_space)?;
+        write_atomically(&path, &serialized)
+    }
+
+    /// Like `save_current_layout`, but only writes when the snapshot differs from the file on
+    /// disk, and keeps the version it replaces as `<path>.prev`. Returns whether it wrote.
+    pub fn autosave_layout(
+        &self,
+        path: &Path,
+        window_store: &WindowStore,
+        active_space: Option<SpaceId>,
+    ) -> std::io::Result<bool> {
+        let serialized = self.coherent_snapshot(window_store, active_space)?;
+        let current = fs::read_to_string(path).ok();
+        if current.as_deref() == Some(serialized.as_str()) {
+            return Ok(false);
+        }
+        if let Some(current) = current {
+            let mut previous = path.as_os_str().to_owned();
+            previous.push(".prev");
+            write_atomically(Path::new(&previous), &current)?;
+        }
+        write_atomically(path, &serialized)?;
+        Ok(true)
+    }
+
+    /// A snapshot that is known to load again.
+    fn coherent_snapshot(
+        &self,
+        window_store: &WindowStore,
+        active_space: Option<SpaceId>,
+    ) -> std::io::Result<String> {
         // Until the topology is known, a live window can sit in a different workspace from its own
         // pending slot, so this state has no one coherent snapshot.
         if self.persistence.awaiting_topology && !self.persistence.pending.is_empty() {
@@ -101,7 +133,7 @@ impl LayoutEngine {
         PersistedLayout::parse(&serialized).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
         })?;
-        write_atomically(&path, &serialized)
+        Ok(serialized)
     }
 
     pub fn serialize_to_string(&self, window_store: &WindowStore) -> String {

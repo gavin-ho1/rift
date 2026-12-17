@@ -332,6 +332,8 @@ pub(crate) enum FrameSource {
     Ordinary,
     Drag,
     Viewport,
+    /// A hidden-corner placement macOS may clamp, so it is never repaired.
+    Park,
 }
 
 #[derive(Default)]
@@ -1621,12 +1623,17 @@ impl State {
                     .window_mut(wid)
                 {
                     Ok(window) => {
-                        window.frame_source = FrameSource::Ordinary;
+                        // macOS keeps a parked title bar onscreen, so a park never
+                        // matches its target; rewriting it would only be clamped again.
+                        let parked = std::mem::take(&mut window.frame_source) == FrameSource::Park;
                         let ended_animation = std::mem::replace(&mut window.is_animating, false);
                         (
                             window.elem.clone(),
                             window.last_seen_txid,
-                            if window
+                            if parked {
+                                window.last_animation_frame.take();
+                                None
+                            } else if window
                                 .last_animation_frame
                                 .as_ref()
                                 .is_some_and(|(_, owner)| authority.is_older_than(owner))

@@ -1052,7 +1052,9 @@ impl WorkspaceStore {
             return Vec::new();
         }
 
-        let deleted_target_workspace_ids = if self.settings.mode == WorkspaceMode::PerDisplay {
+        // Effective, not configured, mode: global on one display gives each native Space its own
+        // set (see `ensure_space_initialized`), so the replacement's fresh set must go here too.
+        let deleted_target_workspace_ids = if self.effective_mode() == WorkspaceMode::PerDisplay {
             self.workspace_ids(new_space)
         } else {
             Vec::new()
@@ -1617,6 +1619,7 @@ impl WorkspaceStore {
                 window_title,
                 ax_role,
                 ax_subrole,
+                native_floating: false,
             },
         );
         self.apply_app_rule_decision(window_store, window_id, space, decision, false)
@@ -2172,6 +2175,34 @@ mod tests {
     }
 
     #[test]
+    fn global_single_display_space_replacement_does_not_duplicate_workspaces() {
+        // One display in global mode behaves per display, so a replacement native Space gets its
+        // own default set before rift learns it replaced the old one. The remap must drop that
+        // set, or every Space replacement leaves another copy of all workspaces behind.
+        let (old_space, new_space) = (SpaceId::new(811), SpaceId::new(812));
+        let settings = VirtualWorkspaceSettings {
+            mode: WorkspaceMode::Global,
+            default_workspace_count: 3,
+            workspace_names: vec!["1".into(), "2".into(), "L".into()],
+            ..Default::default()
+        };
+        let mut store = WorkspaceStore::new_with_config(&settings, &LayoutSettings::default());
+        let mut windows = WindowStore::default();
+        store.ensure_visible_spaces(&[old_space], 1, |_| None);
+        let original = store.workspace_ids(old_space);
+        store.ensure_visible_spaces(&[new_space], 1, |_| None);
+        let transient = store.workspace_ids(new_space);
+        assert_eq!(transient.len(), 3);
+
+        let deleted = store.remap_space(&mut windows, old_space, new_space);
+
+        assert_eq!(deleted, transient);
+        assert_eq!(store.workspace_ids(new_space), original);
+        let names: Vec<_> = original.iter().map(|id| store[*id].name.clone()).collect();
+        assert_eq!(names, vec!["1", "2", "L"]);
+    }
+
+    #[test]
     fn remap_space_rehomes_windows_of_deleted_target_workspaces_by_ordinal() {
         let mut window_store = WindowStore::default();
         let mut manager = WorkspaceStore::new();
@@ -2360,6 +2391,7 @@ mod tests {
             title_substring: None,
             ax_role: None,
             ax_subrole: None,
+            native_floating: None,
         }];
         let mut manager = WorkspaceStore::new_with_config(&settings, &LayoutSettings::default());
         let old_space = SpaceId::new(1);

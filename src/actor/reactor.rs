@@ -408,6 +408,10 @@ pub enum Event {
 
     #[serde(skip)]
     ConfigUpdated(Config),
+
+    /// Sent every second; saves the master layout file when due and changed.
+    #[serde(skip)]
+    AutosaveTick,
 }
 
 /// The AX-side observation that caused an app actor to discard its handle.
@@ -451,6 +455,7 @@ pub struct Reactor {
     mouse_raise_token: tokio_util::sync::CancellationToken,
     active_spaces: HashSet<SpaceId>,
     startup_ready: Option<oneshot::Sender<()>>,
+    last_autosave_check: Instant,
     pub animation_tx: Option<AnimationSender>,
     viewport_gesture: Option<gesture::ViewportSession>,
     presentations: HashMap<SpaceId, animation::ViewportHandle>,
@@ -549,6 +554,7 @@ impl Reactor {
                 pending_workspace_switch_origin: None,
                 pending_focus_mouse_warp: None,
                 pending_display_warp: None,
+                pending_transition: None,
             },
             recording_manager: managers::RecordingManager { record },
             communication_manager: managers::CommunicationManager {
@@ -593,6 +599,7 @@ impl Reactor {
             mouse_raise_token: Default::default(),
             active_spaces: HashSet::default(),
             startup_ready: None,
+            last_autosave_check: Instant::now(),
             animation_tx: None,
             viewport_gesture: None,
             presentations: HashMap::default(),
@@ -2515,6 +2522,7 @@ impl Reactor {
                     active_space,
                 );
             }
+            Event::AutosaveTick => return Ok(self.autosave_layout()),
             Event::Command(Command::Reactor(ReactorCommand::SaveLayout { path })) => {
                 let active_space = self.active_display_space();
                 return command_workflow::handle_command_reactor_save_layout(
@@ -3242,6 +3250,8 @@ impl Reactor {
             wm.send(crate::actor::wm_controller::WmEvent::OverviewChanged);
         }
         self.workspace_switch_manager.mark_workspace_switch_inactive();
+        // A transition is only meaningful for the arrange that immediately follows its switch.
+        self.workspace_switch_manager.pending_transition = None;
         if self.workspace_switch_manager.active_workspace_switch.is_some() && !layout_changed {
             self.workspace_switch_manager.active_workspace_switch = None;
             trace!("Workspace switch stabilized with no further frame changes");
@@ -5177,13 +5187,8 @@ impl Reactor {
         let workspace_switch_space = workspace_focus.map(|request| request.space);
         if let Some(request) = workspace_focus {
             self.store_current_floating_positions(request.space);
-            self.workspace_switch_manager
-                .start_workspace_switch(WorkspaceSwitchOrigin::Auto);
-            response = self.layout_manager.layout_engine.activate_workspace(
-                &mut self.state.windows,
-                request.space,
-                request.workspace,
-                Some(request.window),
+            response = self.auto_switch_workspace_with_focus(
+                request.space, request.workspace, request.window,
             );
         }
         if focus_changed && let Some(input_tx) = &self.communication_manager.input_tx {
@@ -5632,15 +5637,26 @@ impl Reactor {
 
         debug!(?workspace, pid, "Auto-switching to focused window's workspace");
         self.store_current_floating_positions(space);
-        self.workspace_switch_manager
-            .start_workspace_switch(WorkspaceSwitchOrigin::Auto);
-        let response = self.layout_manager.layout_engine.activate_workspace(
-            &mut self.state.windows,
-            space,
-            workspace,
-            Some(window),
-        );
+        let response = self.auto_switch_workspace_with_focus(space, workspace, window);
         EventOutcome::layout_changed(false).with_layout_response(response, Some(space))
+    }
+
+    fn auto_switch_workspace_with_focus(
+        &mut self,
+        space: SpaceId,
+        workspace: layout::VirtualWorkspaceId,
+        window: WindowId,
+    ) -> layout::EventResponse {
+        let before = self.layout_manager.layout_engine.workspaces().active_workspace_idx(space);
+        self.workspace_switch_manager.start_workspace_switch(WorkspaceSwitchOrigin::Auto);
+        let response = self.layout_manager.layout_engine.activate_workspace(
+            &mut self.state.windows, space, workspace, Some(window),
+        );
+        let after = self.layout_manager.layout_engine.workspaces().active_workspace_idx(space);
+        self.workspace_switch_manager.pending_transition =
+            managers::WorkspaceTransitionDirection::between(before, after)
+                .map(|direction| (space, direction));
+        response
     }
 
     fn handle_layout_response(
@@ -6272,6 +6288,25 @@ impl Reactor {
 
     fn raw_command_space(&self) -> Option<SpaceId> { self.space_state.command_space }
 
+    /// Saves the master layout file when it changed, at most every `layout_autosave_seconds`,
+    /// so an exit that skips Save and Exit (crash, power loss) still restores a recent layout.
+    fn autosave_layout(&mut self) -> EventOutcome {
+        let interval = self.config.settings.layout_autosave_seconds;
+        if interval == 0.0 || self.last_autosave_check.elapsed().as_secs_f64() < interval {
+            return EventOutcome::no_change();
+        }
+        self.last_autosave_check = Instant::now();
+        let active_space = self.active_display_space();
+        let path = crate::common::config::restore_file();
+        match self.layout_manager.layout_engine.autosave_layout(&path, &self.state.windows, active_space) {
+            Ok(true) => debug!(path = %path.display(), "Autosaved layout"),
+            Ok(false) => {}
+            // Expected while displays are still being resolved; the next check retries.
+            Err(error) => debug!(%error, "Skipped layout autosave"),
+        }
+        EventOutcome::no_change()
+    }
+
     fn active_display_space(&self) -> Option<SpaceId> {
         self.raw_command_space()
             .filter(|space| {
@@ -6489,6 +6524,7 @@ impl Reactor {
             window_title: Some(&state.info.title),
             ax_role: state.info.ax_role.as_deref(),
             ax_subrole: state.info.ax_subrole.as_deref(),
+            native_floating: crate::sys::app::is_native_floating_window(&state.info),
         }) {
             return;
         }

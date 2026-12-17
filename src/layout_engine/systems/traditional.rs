@@ -59,6 +59,28 @@ impl TraditionalLayoutSystem {
 
     pub fn set_equalize_nodes(&mut self, value: bool) { self.equalize_nodes = value; }
 
+    /// Fullscreen belongs to the focused branch. Leaving it restores its tiled frame.
+    pub(crate) fn exit_fullscreen_outside_focus(
+        &mut self,
+        layout: LayoutId,
+        window: Option<WindowId>,
+    ) -> bool {
+        let retained: HashSet<_> = window
+            .and_then(|wid| self.tree.data.window.node_for(layout, wid))
+            .map(|node| node.ancestors(&self.tree.map).collect())
+            .unwrap_or_default();
+        let nodes: Vec<_> = self.root(layout).traverse_preorder(&self.tree.map).collect();
+        let mut changed = false;
+        for node in nodes {
+            if !retained.contains(&node) && self.tree.data.layout.is_effectively_fullscreen(node) {
+                self.tree.data.layout.set_fullscreen(node, false);
+                self.tree.data.layout.set_fullscreen_within_gaps(node, false);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn participating_nodes(&self, root: NodeId) -> HashSet<NodeId> {
         let mut active = HashSet::default();
         if self.inactive.is_empty() {
@@ -800,6 +822,7 @@ impl LayoutSystem for TraditionalLayoutSystem {
             let Some((focus_node, focus_window)) = focus_target else {
                 return (None, vec![]);
             };
+            self.exit_fullscreen_outside_focus(layout, Some(focus_window));
             let map = &self.tree.map;
             let mut highest_revealed = focus_node;
 
@@ -941,6 +964,7 @@ impl LayoutSystem for TraditionalLayoutSystem {
             return false;
         }
         if let Some(node) = self.tree.data.window.node_for(layout, wid) {
+            self.exit_fullscreen_outside_focus(layout, Some(wid));
             self.select(node);
             true
         } else {
@@ -3173,6 +3197,31 @@ mod tests {
 
         assert_eq!(system.window_in_direction(layout, Direction::Down), Some(w(1)));
         assert_eq!(system.window_in_direction(layout, Direction::Up), Some(w(2)));
+    }
+
+    #[test]
+    fn keyboard_focus_exits_fullscreen_without_changing_other_workspaces() {
+        for within_gaps in [false, true] {
+            let mut system = TraditionalLayoutSystem::default();
+            let layout = system.create_layout();
+            let other = system.create_layout();
+            let root = system.root(layout);
+            system.tree.data.layout.set_kind(root, LayoutKind::Horizontal);
+            system.add_window_after_selection(layout, w(1));
+            system.add_window_after_selection(layout, w(2));
+            system.add_window_after_selection(other, w(3));
+            system.toggle_fullscreen_within_gaps_of_selection(other);
+            system.select_window(layout, w(1));
+            if within_gaps {
+                system.toggle_fullscreen_within_gaps_of_selection(layout);
+            } else {
+                system.toggle_fullscreen_of_selection(layout);
+            }
+            assert!(system.has_any_fullscreen_node(layout));
+            assert_eq!(system.move_focus(layout, Direction::Right).0, Some(w(2)));
+            assert!(!system.has_any_fullscreen_node(layout));
+            assert!(system.has_any_fullscreen_node(other));
+        }
     }
 
     #[test]
